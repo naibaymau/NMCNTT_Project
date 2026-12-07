@@ -644,6 +644,7 @@ const V = {
 
         <div class="row" style="justify-content:center;gap:12px">
           <button class="btn alt" onclick="go('home')">Về trang chủ</button>
+          ${(o.status === 'Chờ xác nhận' || o.status === 'Chờ thanh toán') ? `<button class="btn alt" style="color:var(--err);border-color:var(--err);" onclick="openCancelModal(${o.id})">Hủy đơn hàng</button>` : ''}
           <button class="btn" onclick="go('catalog')">Tiếp tục mua sắm</button>
         </div>
       </div>
@@ -775,23 +776,37 @@ function orderTable(l, all) {
           <th>Phương thức</th>
           <th>Tổng tiền</th>
           <th>Trạng thái</th>
+          ${!all ? '<th>Thao tác</th>' : ''}
         </tr>
-        ${l.map(o => `
-          <tr>
-            <td>#${o.id}</td>
-            ${all ? `<td>${esc(o.name)}<br><span class="mute">${esc(o.phone)}</span></td>` : ''}
-            <td>${o.date}</td>
-            <td>${esc(o.payMethod === 'momo' ? 'MoMo' : o.payMethod === 'bank' ? 'Chuyển khoản' : 'COD')}</td>
-            <td><b class="price">${money(o.total)}</b></td>
-            <td>
-              ${all ? `
-                <select onchange="setStatus(${o.id},this.value)">
-                  ${['Chờ xác nhận', 'Chờ thanh toán', 'Đang giao', 'Hoàn tất', 'Đã hủy'].map(s => `<option ${o.status === s ? 'selected' : ''}>${s}</option>`).join('')}
-                </select>
-              ` : `<span class="badge">${esc(o.status)}</span>`}
-            </td>
-          </tr>
-        `).join('')}
+        ${l.map(o => {
+          const canCancel = (o.status === 'Chờ xác nhận' || o.status === 'Chờ thanh toán');
+          return `
+            <tr>
+              <td>#${o.id}</td>
+              ${all ? `<td>${esc(o.name)}<br><span class="mute">${esc(o.phone)}</span></td>` : ''}
+              <td>${o.date}</td>
+              <td>${esc(o.payMethod === 'momo' ? 'MoMo' : o.payMethod === 'bank' ? 'Chuyển khoản' : 'COD')}</td>
+              <td><b class="price">${money(o.total)}</b></td>
+              <td>
+                ${all ? `
+                  <select onchange="setStatus(${o.id},this.value)">
+                    ${['Chờ xác nhận', 'Chờ thanh toán', 'Đang giao', 'Hoàn tất', 'Đã hủy'].map(s => `<option ${o.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+                  </select>
+                ` : `
+                  <span class="badge">${esc(o.status)}</span>
+                  ${o.cancelReason ? `<div class="mute" style="font-size:11px;margin-top:4px;">Lý do: ${esc(o.cancelReason)}</div>` : ''}
+                `}
+              </td>
+              ${!all ? `
+                <td>
+                  ${canCancel
+                    ? `<button class="btn alt sm" style="color:var(--err);border-color:var(--err);" onclick="openCancelModal(${o.id})">Hủy đơn</button>`
+                    : `<span class="mute" style="font-size:12px;">—</span>`}
+                </td>
+              ` : ''}
+            </tr>
+          `;
+        }).join('')}
       </table>
     </div>
   ` : '<p class="mute" style="padding:20px 0;">Chưa có đơn hàng nào.</p>';
@@ -1471,6 +1486,108 @@ function render() {
 }
 
 // Khởi chạy khi DOM sẵn sàng
+/* ==========================================================================
+   ORDER CANCELLATION SYSTEM (HỆ THỐNG HỦY ĐƠN HÀNG)
+   ========================================================================== */
+
+function openCancelModal(orderId) {
+  const o = orders.find(x => x.id === orderId);
+  if (!o) return;
+
+  if (o.status !== 'Chờ xác nhận' && o.status !== 'Chờ thanh toán') {
+    toast('Đơn hàng đã được xử lý hoặc đang giao, không thể hủy!');
+    return;
+  }
+
+  let overlay = $('#cancelModalOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'cancelModalOverlay';
+    overlay.className = 'modal-overlay';
+    overlay.onclick = closeCancelModal;
+    document.body.appendChild(overlay);
+  }
+
+  overlay.innerHTML = `
+    <div class="cart-modal" style="max-width: 440px;" onclick="event.stopPropagation()">
+      <div class="cart-modal-header">
+        <h3>Xác nhận hủy đơn #${o.id}</h3>
+        <button class="cart-modal-close" onclick="closeCancelModal()" aria-label="Đóng">&times;</button>
+      </div>
+      <div class="cart-modal-body" style="padding: 16px 20px;">
+        <p style="margin-bottom: 12px; font-size: 14px;">
+          Bạn có chắc chắn muốn hủy đơn hàng trị giá <b class="price">${money(o.total)}</b> không?
+        </p>
+
+        <label for="cancelReasonSelect">Lý do hủy đơn <span style="color:var(--err)">*</span></label>
+        <select id="cancelReasonSelect" onchange="toggleOtherCancelReason(this.value)">
+          <option value="Muốn thay đổi sản phẩm / số lượng">Muốn thay đổi sản phẩm / số lượng</option>
+          <option value="Thay đổi địa chỉ hoặc số điện thoại nhận hàng">Thay đổi địa chỉ hoặc số điện thoại nhận hàng</option>
+          <option value="Muốn đổi hình thức thanh toán khác">Muốn đổi hình thức thanh toán khác</option>
+          <option value="Tìm thấy ưu đãi / mã giảm giá tốt hơn">Tìm thấy ưu đãi / mã giảm giá tốt hơn</option>
+          <option value="OTHER">Lý do khác...</option>
+        </select>
+
+        <div id="otherCancelReasonBox" style="display: none; margin-top: 10px;">
+          <label for="otherCancelReasonText">Nhập lý do cụ thể:</label>
+          <textarea id="otherCancelReasonText" rows="2" placeholder="Nhập lý do hủy đơn của bạn..."></textarea>
+        </div>
+
+        ${o.payMethod !== 'cod' ? `
+          <div class="note" style="margin-top: 12px; font-size: 12px;">
+            ℹ️ Nếu bạn đã chuyển khoản cho đơn hàng này, GPTea sẽ hoàn tiền về tài khoản của bạn trong vòng 24 giờ.
+          </div>
+        ` : ''}
+      </div>
+      <div class="cart-modal-footer row" style="gap: 10px;">
+        <button class="btn alt" style="flex: 1;" onclick="closeCancelModal()">Giữ lại đơn</button>
+        <button class="btn" style="flex: 1; background: var(--err); border-color: var(--err);" onclick="confirmCancelOrder(${o.id})">Xác nhận hủy</button>
+      </div>
+    </div>
+  `;
+
+  setTimeout(() => overlay.classList.add('active'), 10);
+}
+
+function closeCancelModal() {
+  const overlay = $('#cancelModalOverlay');
+  if (overlay) overlay.classList.remove('active');
+}
+
+function toggleOtherCancelReason(val) {
+  const box = $('#otherCancelReasonBox');
+  if (box) box.style.display = (val === 'OTHER') ? 'block' : 'none';
+}
+
+function confirmCancelOrder(orderId) {
+  const o = orders.find(x => x.id === orderId);
+  if (!o) return;
+
+  if (o.status !== 'Chờ xác nhận' && o.status !== 'Chờ thanh toán') {
+    toast('Không thể hủy đơn hàng ở trạng thái hiện tại!');
+    closeCancelModal();
+    return;
+  }
+
+  const sel = $('#cancelReasonSelect')?.value || '';
+  let reason = sel;
+  if (sel === 'OTHER') {
+    reason = ($('#otherCancelReasonText')?.value || '').trim();
+    if (!reason) {
+      toast('Vui lòng nhập lý do hủy đơn cụ thể!');
+      return;
+    }
+  }
+
+  o.status = 'Đã hủy';
+  o.cancelReason = reason;
+  o.cancelledAt = new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) + ' - ' + new Date().toLocaleDateString('vi-VN');
+
+  save('orders', orders);
+  closeCancelModal();
+  render();
+  toast(`Đã hủy đơn hàng #${o.id}`);
+}
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => {
     render();
